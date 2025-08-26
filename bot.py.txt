@@ -1,0 +1,139 @@
+import os
+import logging
+import datetime as dt
+from telegram import Update
+from telegram.ext import Application, CommandHandler, ContextTypes
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# ----------------- Estado en memoria (simple) -----------------
+ventas_por_dia = {}   # ej: {"2025-08-26": 1200}
+depositos = 0
+pagos = 0
+fecha_inicio = None
+
+# ----------------- Helpers -----------------
+def hoy_str():
+    return dt.date.today().isoformat()
+
+def fmt_mon(n):
+    return f"${n:,.2f}"
+
+# ----------------- Handlers -----------------
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = (
+        "¡Hola! Soy tu *Bot de Ventas*.\n\n"
+        "Comandos:\n"
+        "/nueva_semana – reinicia los totales\n"
+        "/venta <monto> – registra una venta\n"
+        "/deposito <monto> – registra un depósito\n"
+        "/pago <monto> – registra pago a empleados\n"
+        "/reporte – muestra el resumen\n"
+    )
+    await update.message.reply_markdown(msg)
+
+async def nueva_semana(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global ventas_por_dia, depositos, pagos, fecha_inicio
+    ventas_por_dia = {}
+    depositos = 0
+    pagos = 0
+    fecha_inicio = dt.date.today()
+    await update.message.reply_text(f"✅ Nueva semana iniciada: {fecha_inicio.isoformat()}")
+
+async def venta(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args:
+        await update.message.reply_text("Usa: /venta 123.45")
+        return
+    try:
+        monto = float(context.args[0])
+    except ValueError:
+        await update.message.reply_text("Monto inválido. Ej: /venta 1500")
+        return
+    dia = hoy_str()
+    ventas_por_dia[dia] = ventas_por_dia.get(dia, 0) + monto
+    await update.message.reply_text(f"🧾 Venta registrada: {fmt_mon(monto)} (Total hoy: {fmt_mon(ventas_por_dia[dia])})")
+
+async def deposito(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global depositos
+    if not context.args:
+        await update.message.reply_text("Usa: /deposito 500")
+        return
+    try:
+        monto = float(context.args[0])
+    except ValueError:
+        await update.message.reply_text("Monto inválido. Ej: /deposito 500")
+        return
+    depositos += monto
+    await update.message.reply_text(f"🏦 Depósito registrado: {fmt_mon(monto)} (Acumulado: {fmt_mon(depositos)})")
+
+async def pago(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global pagos
+    if not context.args:
+        await update.message.reply_text("Usa: /pago 300")
+        return
+    try:
+        monto = float(context.args[0])
+    except ValueError:
+        await update.message.reply_text("Monto inválido. Ej: /pago 300")
+        return
+    pagos += monto
+    await update.message.reply_text(f"💼 Pago registrado: {fmt_mon(monto)} (Acumulado: {fmt_mon(pagos)})")
+
+async def reporte(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    total_ventas = sum(ventas_por_dia.values())
+    neto = total_ventas + depositos - pagos
+    rango = f"desde {fecha_inicio.isoformat()}" if fecha_inicio else "sin fecha de inicio"
+    lineas = [
+        f"📊 *REPORTE* ({rango})",
+        f"Ventas totales: {fmt_mon(total_ventas)}",
+        f"Depósitos: {fmt_mon(depositos)}",
+        f"Pagos empleados: {fmt_mon(pagos)}",
+        f"**Neto**: {fmt_mon(neto)}",
+        "\nVentas por día:"
+    ]
+    if ventas_por_dia:
+        for d, m in sorted(ventas_por_dia.items()):
+            lineas.append(f"• {d}: {fmt_mon(m)}")
+    else:
+        lineas.append("• (sin ventas)")
+    await update.message.reply_markdown("\n".join(lineas))
+
+def main():
+    token = os.getenv("BOT_TOKEN")
+    if not token:
+        raise RuntimeError("Falta la variable de entorno BOT_TOKEN")
+
+    # Render nos da automáticamente esta URL pública.
+    app_url = os.getenv("APP_URL") or os.getenv("RENDER_EXTERNAL_URL")
+    if not app_url:
+        raise RuntimeError("Falta APP_URL o RENDER_EXTERNAL_URL")
+
+    application = Application.builder().token(token).build()
+
+    application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("nueva_semana", nueva_semana))
+    application.add_handler(CommandHandler("venta", venta))
+    application.add_handler(CommandHandler("deposito", deposito))
+    application.add_handler(CommandHandler("pago", pago))
+    application.add_handler(CommandHandler("reporte", reporte))
+
+    # Ajustes de webhook
+    port = int(os.environ.get("PORT", "10000"))
+    url_path = "webhook"  # ruta interna
+    webhook_url = f"{app_url.rstrip('/')}/{url_path}"
+
+    # Consejo: puedes definir SECRET_TOKEN para validar que las peticiones vengan de Telegram
+    secret = os.getenv("SECRET_TOKEN")  # opcional
+
+    application.run_webhook(
+        listen="0.0.0.0",
+        port=port,
+        url_path=url_path,
+        webhook_url=webhook_url,
+        drop_pending_updates=True,
+        secret_token=secret,
+    )
+
+if __name__ == "__main__":
+    main()
